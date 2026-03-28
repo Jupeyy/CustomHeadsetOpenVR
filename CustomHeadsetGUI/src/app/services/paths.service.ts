@@ -1,5 +1,5 @@
 import { Injectable } from '@angular/core';
-import { appDataDir, join } from '@tauri-apps/api/path';
+import { appConfigDir, join } from '@tauri-apps/api/path';
 import { exists, mkdir } from '@tauri-apps/plugin-fs';
 
 @Injectable({
@@ -41,7 +41,7 @@ export class PathsService {
     }
   }
   private async getDriverAppDirPath(rel?: string) {
-    const seg = [await appDataDir(), '../CustomHeadset']
+    const seg = [await appConfigDir(), '../CustomHeadset']
     if (rel) {
       seg.push(rel)
     }

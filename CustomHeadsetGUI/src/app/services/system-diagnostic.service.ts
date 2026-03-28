@@ -1,6 +1,6 @@
 import { computed, effect, Injectable, OnDestroy, signal } from '@angular/core';
 import { copyFile, remove, exists, mkdir, readDir, readTextFile, watchImmediate, writeTextFile } from '@tauri-apps/plugin-fs';
-import { appLocalDataDir, join } from '@tauri-apps/api/path';
+import { appLocalDataDir, appConfigDir, join } from '@tauri-apps/api/path';
 import { DriverSettingService } from './driver-setting.service';
 import { DriverInfoService } from './driver-info.service';
 import { debounceTime, Subject } from 'rxjs';
@@ -99,13 +99,18 @@ export class SystemDiagnosticService implements OnDestroy {
     return false;
   }
   public async getOpenvrpaths() {
-    const openVrConfigPath = await join(await appLocalDataDir(), '../openvr/openvrpaths.vrpath');
-    const vrPathExists = await exists(openVrConfigPath);
-    if (vrPathExists) {
-      try {
-        return JSON.parse(await readTextFile(openVrConfigPath));
-      } catch (e) {
-        console.error(e);
+    // Windows: %LOCALAPPDATA%/openvr/, Linux: ~/.config/openvr/
+    const candidates = [
+      await join(await appLocalDataDir(), '../openvr/openvrpaths.vrpath'),
+      await join(await appConfigDir(), '../openvr/openvrpaths.vrpath'),
+    ];
+    for (const openVrConfigPath of candidates) {
+      if (await exists(openVrConfigPath)) {
+        try {
+          return JSON.parse(await readTextFile(openVrConfigPath));
+        } catch (e) {
+          console.error(e);
+        }
       }
     }
     return undefined;

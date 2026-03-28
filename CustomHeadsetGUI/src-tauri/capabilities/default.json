@@ -36,7 +36,11 @@
     {
       "identifier": "fs:scope",
       "allow": [
-        "**/*"
+        "**/*",
+        "$HOME/**",
+        "$APPCONFIG/../CustomHeadset/**",
+        "$APPCONFIG/../openvr/**",
+        "$APPLOCALDATA/../openvr/**"
       ]
     },
     "dialog:default",

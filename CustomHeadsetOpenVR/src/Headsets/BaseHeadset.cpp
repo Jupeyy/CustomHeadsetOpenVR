@@ -1,6 +1,7 @@
 #include "BaseHeadset.h"
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include "../Distortion/RadialBezierDistortionProfile.h"
 #include "../Config/Config.h"
 #include "../Config/ConfigLoader.h"
@@ -32,6 +33,16 @@ void BaseHeadsetShim::PosTrackedDeviceActivate(uint32_t &unObjectId, vr::EVRInit
 	driverConfigLoader.info.connectedHeadset = GetConfig().headsetType;
 	
 	isActive = true;
+
+	#ifdef __linux__
+	if(GetConfig().directMode){
+		DriverLog("Linux detected: forcing extended mode (directMode=false) since DirectMode is not supported");
+		GetConfig().directMode = false;
+	}
+	vr::VRProperties()->SetBoolProperty(container, vr::Prop_HasDriverDirectModeComponent_Bool, false);
+	vr::VRProperties()->SetBoolProperty(container, (vr::ETrackedDeviceProperty)2054, true); // Prop_DoNotApplyPrediction_Bool
+	vr::VRProperties()->SetBoolProperty(container, vr::Prop_Hmd_SupportsAppThrottling_Bool, false);
+	#endif
 
 	// avoid "not fullscreen" warnings from vrmonitor
 	vr::VRProperties()->SetBoolProperty( container, vr::Prop_IsOnDesktop_Bool, !GetConfig().directMode);
@@ -98,6 +109,28 @@ void BaseHeadsetShim::PosTrackedDeviceActivate(uint32_t &unObjectId, vr::EVRInit
 		testThread = std::thread(&BaseHeadsetShim::TestThread, this);
 	}
 	
+	#ifdef __linux__
+	{
+		// Native (physical) resolution before xrandr rotation
+		int nativeW, nativeH;
+		if(GetConfig().displayRotation == 1 || GetConfig().displayRotation == 3){
+			nativeW = GetConfig().resolutionY * 2;
+			nativeH = GetConfig().resolutionX;
+		} else {
+			nativeW = GetConfig().resolutionX * 2;
+			nativeH = GetConfig().resolutionY;
+		}
+		double preciseRate = GetPreciseRefreshRate(nativeW, nativeH);
+		if(preciseRate > 0){
+			DriverLog("Precise refresh rate from xrandr: %.6f Hz", preciseRate);
+			vr::VRProperties()->SetFloatProperty(container,
+				vr::Prop_DisplayFrequency_Float, (float)preciseRate);
+		}
+		vsyncRunning = true;
+		vsyncThread = std::thread(&BaseHeadsetShim::VsyncThread, this);
+	}
+	#endif
+	
 	UpdateSettings();
 	
 	// returnValue = vr::VRInitError_None;
@@ -110,8 +143,22 @@ void BaseHeadsetShim::PosTrackedDeviceActivate(uint32_t &unObjectId, vr::EVRInit
 }
 void BaseHeadsetShim::PosTrackedDeviceDeactivate(){
 	isActive = false;
+	#ifdef __linux__
+	vsyncRunning = false;
+	if(vsyncThread.joinable()) vsyncThread.join();
+	#endif
 	DriverLog("PosTrackedDeviceDeactivate");
 }
+
+#ifdef __linux__
+bool BaseHeadsetShim::PreTrackedDeviceGetComponent(const char *&pchComponentNameAndVersion, void *&pReturnBuffer){
+	if(pchComponentNameAndVersion && strstr(pchComponentNameAndVersion, "IVRDriverDirectModeComponent")){
+		pReturnBuffer = nullptr;
+		return false; // handled — return nullptr to block DirectMode
+	}
+	return true; // continue with normal component lookup
+}
+#endif
 
 // defines the fov of the input image
 bool BaseHeadsetShim::PreDisplayComponentGetProjectionRaw(vr::EVREye &eEye, float *&pfLeft, float *&pfRight, float *&pfBottom, float *&pfTop){
@@ -132,24 +179,35 @@ bool BaseHeadsetShim::PreDisplayComponentGetProjectionRaw(vr::EVREye &eEye, floa
 bool BaseHeadsetShim::PreDisplayComponentComputeDistortion(vr::EVREye &eEye, float &fU, float &fV, vr::DistortionCoordinates_t &coordinates){
 
 	float minResolution = (float)std::min(GetConfig().resolutionX, GetConfig().resolutionY);
-	// change range to -1 to 1 for coverage of the minResolution square
-	fU = (fU - 0.5f) * 2.0f * GetConfig().resolutionY / minResolution;
-	fV = (fV - 0.5f) * 2.0f * GetConfig().resolutionX / minResolution;
-	if(GetConfig().displayRotation == 1 || GetConfig().displayRotation == 3){
-		// swap u and v for 90 and 270 rotation
-		if(eEye == vr::Eye_Left){
-			float tmp = fU;
-			fU = -fV;
-			fV = tmp;
-		}else{
-			float tmp = fU;
-			fU = fV;
-			fV = -tmp;
+	if(displayLayoutStacked){
+		// xrandr rotation: viewport is in unrotated panel orientation (resolutionX × resolutionY)
+		fU = (fU - 0.5f) * 2.0f * GetConfig().resolutionX / minResolution;
+		fV = (fV - 0.5f) * 2.0f * GetConfig().resolutionY / minResolution;
+		// Right eye needs 180° compensation for xrandr rotation's effect on the second panel
+		if(eEye == vr::Eye_Right){
+			fU = -fU;
+			fV = -fV;
 		}
-	}
-	if(GetConfig().displayRotation == 3){
-		fU *= -1;
-		fV *= -1;
+	}else{
+		// change range to -1 to 1 for coverage of the minResolution square
+		fU = (fU - 0.5f) * 2.0f * GetConfig().resolutionY / minResolution;
+		fV = (fV - 0.5f) * 2.0f * GetConfig().resolutionX / minResolution;
+		if(GetConfig().displayRotation == 1 || GetConfig().displayRotation == 3){
+			// swap u and v for 90 and 270 rotation
+			if(eEye == vr::Eye_Left){
+				float tmp = fU;
+				fU = -fV;
+				fV = tmp;
+			}else{
+				float tmp = fU;
+				fU = fV;
+				fV = -tmp;
+			}
+		}
+		if(GetConfig().displayRotation == 3){
+			fU *= -1;
+			fV *= -1;
+		}
 	}
 	
 	fU /= (float)GetConfig().distortionZoom;
@@ -227,7 +285,21 @@ bool BaseHeadsetShim::PreDisplayComponentGetWindowBounds(int32_t *&pnX, int32_t 
 	if(!GetConfig().directMode){
 		int edidVendorId = vr::VRProperties()->GetInt32Property(vr::VRProperties()->TrackedDeviceToPropertyContainer(0), vr::Prop_EdidVendorID_Int32);
 		int edidProductId = vr::VRProperties()->GetInt32Property(vr::VRProperties()->TrackedDeviceToPropertyContainer(0), vr::Prop_EdidProductID_Int32);
-		FindDisplayPosition(*pnWidth, *pnHeight, edidVendorId, edidProductId, pnX, pnY);
+		bool found = FindDisplayPosition(*pnWidth, *pnHeight, edidVendorId, edidProductId, pnX, pnY);
+		#ifdef __linux__
+		// xrandr rotation makes the display appear with swapped dimensions (stacked layout)
+		if(!found){
+			uint32_t swappedW = *pnHeight;
+			uint32_t swappedH = *pnWidth;
+			if(FindDisplayPosition(swappedW, swappedH, edidVendorId, edidProductId, pnX, pnY)){
+				*pnWidth = swappedW;
+				*pnHeight = swappedH;
+				displayLayoutStacked = true;
+				DriverLog("Using stacked display layout (%ux%u at %d,%d)", *pnWidth, *pnHeight, *pnX, *pnY);
+				found = true;
+			}
+		}
+		#endif
 	}
 	DriverLog("Display bounds: %i %i %i %i", *pnX, *pnY, *pnWidth, *pnHeight);
 	return false;
@@ -235,6 +307,16 @@ bool BaseHeadsetShim::PreDisplayComponentGetWindowBounds(int32_t *&pnX, int32_t 
 
 // define where each eye is drawn onto the output screen
 bool BaseHeadsetShim::PreDisplayComponentGetEyeOutputViewport(vr::EVREye &eEye, uint32_t *&pnX, uint32_t *&pnY, uint32_t *&pnWidth, uint32_t *&pnHeight){
+	#ifdef __linux__
+	if(displayLayoutStacked){
+		// Stacked: eyes are top/bottom (width × height*2)
+		*pnX = 0;
+		*pnWidth = GetConfig().resolutionX;
+		*pnHeight = GetConfig().resolutionY;
+		*pnY = (eEye == vr::Eye_Left) ? 0 : GetConfig().resolutionY;
+		return false;
+	}
+	#endif
 	// X and Y from the config are seemingly reversed here because the panels are rotated 90 degrees
 	if(GetConfig().displayRotation == 1 || GetConfig().displayRotation == 3){
 		if(eEye == vr::Eye_Left){
@@ -414,8 +496,14 @@ void BaseHeadsetShim::UpdateSettings(){
 	SetIPD((float)(GetConfig().ipd + GetConfig().ipdOffset) / 1000.f, (float)(GetConfig().eyeRotation * kPi / 180.0f));
 
 	vr::VRProperties()->SetFloatProperty(container, vr::Prop_DisplayGCBlackClamp_Float, (float)GetConfig().blackLevel);
+	#ifdef __linux__
+	// Zero out timing prediction in extended mode — compositor presents directly to display
+	vr::VRProperties()->SetFloatProperty(container, vr::Prop_SecondsFromVsyncToPhotons_Float, 0.0f);
+	vr::VRProperties()->SetFloatProperty(container, vr::Prop_SecondsFromPhotonsToVblank_Float, 0.0f);
+	#else
 	vr::VRProperties()->SetFloatProperty(container, vr::Prop_SecondsFromVsyncToPhotons_Float, (float)GetConfig().secondsFromVsyncToPhotons);
 	vr::VRProperties()->SetFloatProperty(container, vr::Prop_SecondsFromPhotonsToVblank_Float, (float)GetConfig().secondsFromPhotonsToVblank);
+	#endif
 	
 	#define Prop_DSCVersion_Int32 (vr::ETrackedDeviceProperty)2110
 	#define Prop_DSCSliceCount_Int32 (vr::ETrackedDeviceProperty)2111
@@ -587,3 +675,25 @@ void BaseHeadsetShim::TestThread(){
 		std::this_thread::sleep_for(std::chrono::milliseconds(5000));
 	}
 }
+
+#ifdef __linux__
+void BaseHeadsetShim::VsyncThread(){
+	float displayHz = vr::VRProperties()->GetFloatProperty(
+		vr::VRProperties()->TrackedDeviceToPropertyContainer(0),
+		vr::Prop_DisplayFrequency_Float);
+	if(displayHz <= 0) displayHz = 90.0f;
+	displayHz = 180.0f;
+	
+	long long intervalNs = (long long)(1e9 / displayHz);
+	DriverLog("VsyncThread started at %.3f Hz (interval %lld ns)", displayHz, intervalNs);
+	
+	auto nextVsync = std::chrono::steady_clock::now();
+	while(vsyncRunning){
+		nextVsync += std::chrono::nanoseconds(intervalNs);
+		std::this_thread::sleep_until(nextVsync);
+		if(!vsyncRunning) break;
+		vr::VRServerDriverHost()->VsyncEvent(0);
+	}
+	DriverLog("VsyncThread stopped");
+}
+#endif

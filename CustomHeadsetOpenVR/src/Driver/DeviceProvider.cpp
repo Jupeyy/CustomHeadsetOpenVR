@@ -17,6 +17,17 @@
 vr::EVRInitError CustomHeadsetDeviceProvider::Init(vr::IVRDriverContext *pDriverContext){
 	// initialise this driver
 	VR_INIT_SERVER_DRIVER_CONTEXT(pDriverContext);
+	
+	#ifdef __linux__
+	// Force desktop/extended mode — DirectMode (DRM lease) is broken on NVIDIA+Linux
+	vr::VRSettings()->SetBool("steamvr", "allowFallbackMirrorWindowLinux", true);
+	// Disable all reprojection/smoothing — it causes jitter in extended mode
+	vr::VRSettings()->SetBool("steamvr", "motionSmoothing", false);
+	vr::VRSettings()->SetInt32("steamvr", "motionSmoothingOverride", 0);
+	vr::VRSettings()->SetBool("steamvr", "enableLinuxVulkanAsync", false);
+	vr::VRSettings()->SetBool("steamvr", "disableAsync", true);
+	vr::VRSettings()->SetInt32("steamvr", "additionalFramesToPredict", 0);
+	#endif
 	char driverPath[2048];
 	vr::VRResources()->GetResourceFullPath("", "", driverPath, sizeof(driverPath));
 	driverConfigLoader.info.steamvrResources = driverPath;

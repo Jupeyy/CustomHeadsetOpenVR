@@ -50,6 +50,42 @@ To pull the latest changes, run `git pull --recurse-submodules`
 5. `make -j16`
 6. `rsync -a --delete CustomHeadsetOpenVR/ ~/.steam/steam/steamapps/common/SteamVR/drivers/CustomHeadsetOpenVR/`
 
+### Linux Extended Display Mode
+On Linux with NVIDIA GPUs, DirectMode (DRM lease) is broken. This driver supports running in
+**extended display mode** instead — the headset acts as a second monitor and SteamVR renders
+to it via an SDL window.
+
+#### Quick Install
+```bash
+./install_linux.sh
+```
+This builds everything, deploys the driver and Vulkan layer, patches the SteamVR compositor
+launcher, and configures steamvr.vrsettings. Set `STEAM_DIR` if Steam is not at `~/.local/share/Steam`.
+
+#### Prerequisites
+- Headset configured as an extended monitor (xrandr)
+- Vulkan SDK headers (`vulkan/vulkan.h`, `vulkan/vk_layer.h`)
+- CMake, GCC/Clang
+- Python 3 (for settings patching)
+
+#### What the install script does
+1. **Builds the driver** (`CustomHeadsetOpenVR/`) and **Vulkan layer** (`VkLayerPresentFix/`)
+2. **Deploys the driver** to the SteamVR drivers directory
+3. **Deploys the Vulkan layer** to `~/.local/share/vulkan/implicit_layer.d/` — this layer
+   changes the Vulkan present mode from FIFO to MAILBOX, which is required because FIFO is
+   broken under XWayland + NVIDIA (blocks for ~400ms instead of one vsync interval)
+4. **Patches `vrcompositor-launcher.sh`** to add:
+   - `unset WAYLAND_DISPLAY` — forces X11 backend for the compositor SDL window
+   - `SDL_VIDEO_X11_NET_WM_BYPASS_COMPOSITOR=1` — reduces frame buffering
+   - `ENABLE_VK_LAYER_steamvr_present_fix=1` — activates the Vulkan layer
+5. **Configures `steamvr.vrsettings`** to disable all forms of reprojection/motion smoothing
+   (interleaved reprojection causes visible jitter in extended mode)
+
+#### Uninstalling
+- Restore `vrcompositor-launcher.sh.orig` (backup created by the install script)
+- Delete `~/.local/share/vulkan/implicit_layer.d/VkLayer_steamvr_present_fix.*`
+- Remove the driver from `SteamVR/drivers/CustomHeadsetOpenVR/`
+
 
 
 ## Features
@@ -86,7 +122,7 @@ To pull the latest changes, run `git pull --recurse-submodules`
 	- [X] Install the driver
 	- [ ] Change physical MeganeX settings
 - Driver
-	- [ ] Linux build support
+	- [X] Linux extended display mode (NVIDIA workaround for broken DirectMode)
 	- [ ] Override any property of any SteamVR device based on the config
 	- [ ] Change device types
 	- [ ] Apply presets to devices ex: Vive tracker or generic headset

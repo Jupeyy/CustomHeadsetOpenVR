@@ -1,5 +1,7 @@
 #pragma once
 
-// find where a display that matches the width and height is on the desktop and set x and y to that location
-// currently this does not actually use the edidVendorId and edidProductId
-void FindDisplayPosition(int width, int height, int edidVendorId, int edidProductId, int* x, int* y);
+// Find a display matching width×height and return its position. Returns true if found.
+bool FindDisplayPosition(int width, int height, int edidVendorId, int edidProductId, int* x, int* y);
+
+// Get precise refresh rate from xrandr modeline (Linux only). Returns Hz or 0.
+double GetPreciseRefreshRate(int nativeWidth, int nativeHeight);

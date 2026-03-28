@@ -8,6 +8,7 @@
 #include <thread>
 #include <cmath>
 #include <mutex>
+#include <atomic>
 
 // A class that implements almost all functionality to run a headset as a native SteamVR headset
 class BaseHeadsetShim : public ShimDefinition{
@@ -45,14 +46,26 @@ public:
 	int headsetRevision = 1;
 	// if this shim is actively running a headset
 	bool isActive = false;
+	// if the display layout is stacked vertically (xrandr rotation on Linux)
+	bool displayLayoutStacked = false;
 	
 	// test thread that toggles testToggle every 5 seconds to test things
 	bool testToggle = false;
 	std::thread testThread;
 	virtual void TestThread();
 	
+	// Frame-pacing thread: fires VsyncEvent to drive compositor render loop in extended mode
+	#ifdef __linux__
+	std::thread vsyncThread;
+	std::atomic<bool> vsyncRunning{false};
+	void VsyncThread();
+	#endif
+	
 	virtual void PosTrackedDeviceActivate(uint32_t &unObjectId, vr::EVRInitError &returnValue) override;
 	virtual void PosTrackedDeviceDeactivate() override;
+	#ifdef __linux__
+	virtual bool PreTrackedDeviceGetComponent(const char *&pchComponentNameAndVersion, void *&returnComponent) override;
+	#endif
 	virtual bool PreDisplayComponentGetProjectionRaw(vr::EVREye &eEye, float *&pfLeft, float *&pfRight, float *&pfBottom, float *&pfTop) override;
 	virtual bool PreDisplayComponentComputeDistortion(vr::EVREye &eEye, float &fU, float &fV, vr::DistortionCoordinates_t &coordinates) override;
 	virtual bool PreDisplayComponentIsDisplayOnDesktop(bool &returnValue) override;
